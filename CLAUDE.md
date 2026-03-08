@@ -26,10 +26,12 @@ ecs-bastion/
 │   ├── types.ts                # 全型定義 (BastionConfig, ConnectOptions など)
 │   ├── lib/
 │   │   ├── config.ts           # ~/.bastionctl/config.yaml の読み書き
-│   │   └── aws-client.ts       # AWS SDKクライアントファクトリ (profile/region対応)
+│   │   ├── aws-client.ts       # AWS SDKクライアントファクトリ (profile/region対応)
+│   │   └── exec-session.ts     # ECS Exec → session-manager-plugin 起動の共通ロジック
 │   └── commands/
 │       ├── bootstrap.ts        # CloudFormationスタック作成・更新、config自動保存
-│       ├── connect.ts          # ECSタスク起動 → ECS Exec → session-manager-plugin起動
+│       ├── connect.ts          # ECSタスク起動 → exec-session 経由で接続・終了後停止
+│       ├── reconnect.ts        # 既存タスクへの再接続（タスクは停止しない）
 │       ├── list.ts             # bastionctlタグ付きの実行中タスク一覧
 │       └── cleanup.ts          # bastionctlタグ付きの実行中タスクを一括停止
 ├── templates/
@@ -47,7 +49,8 @@ ecs-bastion/
 | ターミナル接続 | ECS Exec + SSM Session Manager。`session-manager-plugin` バイナリを `child_process.spawn` で起動 |
 | S3ログ | ECS Clusterの `executeCommandConfiguration` でセッションログをS3に自動転送（クライアント側での傍受は不要） |
 | 設定ファイル | `~/.bastionctl/config.yaml` (js-yaml)。`bootstrap` 後に自動書き込み |
-| タスク識別 | `connect` 起動時に `bastionctl=true` / `bastionctl:profile=<profile>` タグを付与。`list`/`cleanup` はこのタグでフィルタリング |
+| タスク識別 | `connect` 起動時に `bastionctl=true` / `bastionctl:profile=<profile>` タグを付与。`list`/`cleanup`/`reconnect` はこのタグでフィルタリング |
+| 共通ロジック | `ExecuteCommand → session-manager-plugin` の起動処理を `src/lib/exec-session.ts` に集約。`connect`/`reconnect` から `openExecSession()` を呼ぶ |
 
 ## コマンドリファレンス
 
@@ -68,13 +71,20 @@ CloudFormation スタック (`bastionctl`) を作成・更新する。作成さ�
 1. Fargate タスクを起動 (`enableExecuteCommand: true`, `platformVersion: LATEST`)
 2. タスクに `bastionctl=true` / `bastionctl:profile=<profile>` タグを付与
 3. `waitUntilTasksRunning` でタスク起動待ち
-4. `DescribeTasks` でコンテナ `runtimeId` を取得
-5. `ExecuteCommand` API でセッション情報取得
-6. `session-manager-plugin` を spawn (stdio: inherit)
-7. 終了後: `StopTask`、カスタムイメージ使用時は一時タスク定義を `DeregisterTaskDefinition`
-8. S3ログのパスを表示
+4. `openExecSession()` でセッションを開く
+5. 終了後: `StopTask`、カスタムイメージ使用時は一時タスク定義を `DeregisterTaskDefinition`
+6. S3ログのパスを表示
 
 `--image` でデフォルト (`ubuntu:22.04`) と異なるイメージを指定すると、`RegisterTaskDefinition` で一時的なタスク定義リビジョンを作成して使用する。
+
+### `bastionctl reconnect <task-id>`
+
+1. `DescribeTasks`（`include: ['TAGS']` 必須）でタスクを取得・検証
+2. RUNNING 状態かつ `bastionctl=true` タグがあることを確認
+3. `openExecSession()` でセッションを開く
+4. セッション終了後もタスクはそのまま残す（停止しない）
+
+`connect` との違い: タスクを新規起動しない、セッション終了後にタスクを停止しない。
 
 ### `bastionctl list`
 
@@ -85,6 +95,21 @@ CloudFormation スタック (`bastionctl`) を作成・更新する。作成さ�
 
 `bastionctl=true` タグ付きの実行中タスクをすべて停止する。
 デフォルトで `[y/N]` の確認プロンプトを表示。`--yes` で省略可能。
+
+## `exec-session.ts` の設計
+
+`connect` と `reconnect` で共通する「ECS Exec セッションを開いて plugin を起動する」処理を集約している。
+
+```typescript
+openExecSession(ecs, {
+  profile, region, clusterName, taskArn,
+  containerName, command, s3Bucket,
+  onClose?,  // セッション終了後に呼ばれるコールバック
+})
+```
+
+- `connect` → `onClose` にタスク停止処理を渡す
+- `reconnect` → `onClose` なし（タスクをそのまま残す）
 
 ## 設定ファイル `~/.bastionctl/config.yaml`
 
@@ -106,7 +131,7 @@ security_group_id: sg-xxxxxxxxx
 
 ```
 @aws-sdk/client-cloudformation  CloudFormation操作
-@aws-sdk/client-ecs             ECSタスク起動・ECS Exec・list/cleanup
+@aws-sdk/client-ecs             ECSタスク起動・ECS Exec・list/cleanup/reconnect
 @aws-sdk/client-s3              (インポート済み、将来拡張用)
 @aws-sdk/client-ssm             (インポート済み、将来拡張用)
 @aws-sdk/credential-providers   fromIni でプロファイル認証
@@ -153,4 +178,5 @@ docker run -it --rm \
 - `session-manager-plugin` が PATH に存在しない場合は `ENOENT` エラーで検知してインストール案内を表示する
 - ECS Exec のセッションログは **クラスター側** の設定で S3 に自動転送される（クライアント側でのログ傍受は不要）
 - ECS Exec には `initProcessEnabled: true`（タスク定義）と `platformVersion: LATEST`（RunTask）が必要
+- `DescribeTasks` でタグを取得するには `include: ['TAGS']` が必須（省略するとタグが空になる）
 - `docker buildx` は Colima 環境では使えない場合がある → `docker build` で問題なし

@@ -116,7 +116,21 @@ Task abc123 stopped.
 Session logs: s3://bastionctl-logs-123456789-ap-northeast-1/sessions/<session-id>.log
 ```
 
-### 4. タスクの管理
+### 4. 実行中タスクへの再接続
+
+セッションが切れても、タスクが残っていれば再接続できます。
+
+```bash
+# 実行中タスクを確認
+bastionctl list
+
+# タスクIDを指定して再接続
+bastionctl reconnect <task-id>
+```
+
+`reconnect` はセッション終了後もタスクを停止しません。不要になったタスクは `bastionctl cleanup` で停止してください。
+
+### 5. タスクの管理
 
 何らかの理由でタスクが残ってしまった場合に使います。
 
@@ -131,7 +145,7 @@ bastionctl cleanup
 bastionctl cleanup --yes
 ```
 
-`list` / `cleanup` は `connect` で付与した `bastionctl=true` タグで自分のタスクのみを識別します。同じクラスター上の他のタスクには影響しません。
+`list` / `cleanup` / `reconnect` は `connect` で付与した `bastionctl=true` タグで自分のタスクのみを識別します。同じクラスター上の他のタスクには影響しません。
 
 ## 設定ファイル
 
@@ -172,6 +186,15 @@ CLI引数はこのファイルの値より優先されます。
 | `--cluster <name>` | ECSクラスター名 | configの値 |
 | `--task-def <name>` | タスク定義ファミリー名またはARN | configの値 |
 | `--image <uri>` | コンテナイメージ | `ubuntu:22.04` |
+| `--command <cmd>` | コンテナ内で実行するコマンド | `/bin/bash` |
+
+### `bastionctl reconnect <task-id>`
+
+| オプション | 説明 | デフォルト |
+|---|---|---|
+| `--profile <name>` | AWSプロファイル名 | configの値 |
+| `--region <region>` | AWSリージョン | configの値 |
+| `--cluster <name>` | ECSクラスター名 | configの値 |
 | `--command <cmd>` | コンテナ内で実行するコマンド | `/bin/bash` |
 
 ### `bastionctl list`
