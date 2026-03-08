@@ -1,0 +1,197 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: bastionctl - ECS bastion environment for VPC debugging
+
+Parameters:
+  VpcId:
+    Type: String
+    Default: ''
+    Description: VPC ID for the bastion security group (leave empty to skip SG creation)
+
+Conditions:
+  CreateSecurityGroup: !Not [!Equals [!Ref VpcId, '']]
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # S3 Bucket for session logs
+  # ---------------------------------------------------------------------------
+  LogsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'bastionctl-logs-${AWS::AccountId}-${AWS::Region}'
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireSessionLogs
+            Status: Enabled
+            Prefix: sessions/
+            ExpirationInDays: 90
+
+  # ---------------------------------------------------------------------------
+  # CloudWatch Log Group for container stdout/stderr
+  # ---------------------------------------------------------------------------
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /bastionctl/tasks
+      RetentionInDays: 30
+
+  # ---------------------------------------------------------------------------
+  # IAM: Task Execution Role
+  # ---------------------------------------------------------------------------
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: bastionctl-task-execution-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: SessionLogsToS3
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetEncryptionConfiguration
+                Resource:
+                  - !GetAtt LogsBucket.Arn
+                  - !Sub '${LogsBucket.Arn}/*'
+
+  # ---------------------------------------------------------------------------
+  # IAM: Task Role (what the container can do)
+  # ---------------------------------------------------------------------------
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: bastionctl-task-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ECSExecPermissions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetEncryptionConfiguration
+                Resource:
+                  - !GetAtt LogsBucket.Arn
+                  - !Sub '${LogsBucket.Arn}/*'
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:DescribeLogGroups
+                  - logs:DescribeLogStreams
+                  - logs:PutLogEvents
+                Resource: '*'
+
+  # ---------------------------------------------------------------------------
+  # ECS Cluster with ECS Exec logging to S3
+  # ---------------------------------------------------------------------------
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: bastionctl-cluster
+      Configuration:
+        ExecuteCommandConfiguration:
+          Logging: OVERRIDE
+          LogConfiguration:
+            S3BucketName: !Ref LogsBucket
+            S3KeyPrefix: sessions/
+
+  # ---------------------------------------------------------------------------
+  # ECS Task Definition (Fargate, ubuntu:22.04)
+  # ---------------------------------------------------------------------------
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: bastionctl-task
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt TaskExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: bastion
+          Image: ubuntu:22.04
+          Essential: true
+          Command:
+            - sleep
+            - infinity
+          LinuxParameters:
+            InitProcessEnabled: true
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: bastion
+
+  # ---------------------------------------------------------------------------
+  # Security Group (created only if VpcId is provided)
+  # ---------------------------------------------------------------------------
+  BastionSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: CreateSecurityGroup
+    Properties:
+      GroupName: bastionctl-sg
+      GroupDescription: Security group for bastionctl ECS tasks
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 0.0.0.0/0
+          Description: Allow all outbound (required for SSM and internet access)
+
+Outputs:
+  ClusterName:
+    Value: !Ref ECSCluster
+    Export:
+      Name: bastionctl-ClusterName
+
+  TaskDefinition:
+    Value: !Ref TaskDefinition
+    Export:
+      Name: bastionctl-TaskDefinition
+
+  S3Bucket:
+    Value: !Ref LogsBucket
+    Export:
+      Name: bastionctl-S3Bucket
+
+  SecurityGroupId:
+    Condition: CreateSecurityGroup
+    Value: !GetAtt BastionSecurityGroup.GroupId
+    Export:
+      Name: bastionctl-SecurityGroupId
