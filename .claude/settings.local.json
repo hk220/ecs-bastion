@@ -1,9 +1,0 @@
-{
-  "permissions": {
-    "allow": [
-      "Bash(npm run build)",
-      "Bash(chmod +x /Users/hk/workspaces/hk220/ecs-bastion/dist/bin/bastionctl.js)",
-      "Bash(node dist/bin/bastionctl.js --help)"
-    ]
-  }
-}
