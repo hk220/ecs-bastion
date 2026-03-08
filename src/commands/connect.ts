@@ -1,17 +1,15 @@
-import { spawn } from 'child_process';
 import {
   RunTaskCommand,
   StopTaskCommand,
-  DescribeTasksCommand,
   DescribeTaskDefinitionCommand,
   RegisterTaskDefinitionCommand,
   DeregisterTaskDefinitionCommand,
-  ExecuteCommandCommand,
   waitUntilTasksRunning,
 } from '@aws-sdk/client-ecs';
 import type { ConnectOptions, ResolvedConnectConfig } from '../types';
 import { loadConfig } from '../lib/config';
 import { ecsClient } from '../lib/aws-client';
+import { openExecSession } from '../lib/exec-session';
 
 function resolveConfig(opts: ConnectOptions): ResolvedConnectConfig {
   const config = loadConfig();
@@ -39,10 +37,6 @@ function extractTaskId(taskArn: string): string {
   return taskArn.split('/').pop() ?? taskArn;
 }
 
-/**
- * If the user requested a custom image, register a new task definition revision
- * with the overridden image and return its ARN. Otherwise return undefined.
- */
 async function registerImageOverride(
   ecs: ReturnType<typeof ecsClient>,
   baseTaskDef: string,
@@ -84,19 +78,18 @@ export async function runConnect(opts: ConnectOptions): Promise<void> {
   console.log(`  Command:  ${cfg.command}`);
   console.log('');
 
-  // If a custom image is requested, register a temporary task definition revision
+  // カスタムイメージ指定時は一時タスク定義を登録
   let taskDefToUse = cfg.taskDefinition;
   let tempTaskDefArn: string | undefined;
-  const defaultImage = 'ubuntu:22.04';
 
-  if (cfg.image !== defaultImage) {
+  if (cfg.image !== 'ubuntu:22.04') {
     console.log(`Registering temporary task definition with image: ${cfg.image}`);
     tempTaskDefArn = await registerImageOverride(ecs, cfg.taskDefinition, cfg.containerName, cfg.image);
     if (!tempTaskDefArn) throw new Error('Failed to register temporary task definition.');
     taskDefToUse = tempTaskDefArn;
   }
 
-  // Run task
+  // タスク起動
   const runResult = await ecs.send(
     new RunTaskCommand({
       cluster: cfg.clusterName,
@@ -126,100 +119,35 @@ export async function runConnect(opts: ConnectOptions): Promise<void> {
   console.log(`Task started: ${taskId}`);
   console.log('Waiting for task to reach RUNNING state...');
 
-  // Wait for running
   await waitUntilTasksRunning(
     { client: ecs, maxWaitTime: 300 },
     { cluster: cfg.clusterName, tasks: [taskArn] },
   );
   console.log('Task is RUNNING.');
 
-  // Get container runtime ID
-  const descResult = await ecs.send(
-    new DescribeTasksCommand({ cluster: cfg.clusterName, tasks: [taskArn] }),
-  );
-  const container = descResult.tasks?.[0]?.containers?.find((c) => c.name === cfg.containerName);
-  const runtimeId = container?.runtimeId;
-  if (!runtimeId) {
-    throw new Error('Could not retrieve container runtimeId.');
-  }
-
-  // ExecuteCommand
-  console.log('Opening ECS Exec session...\n');
-  const execResult = await ecs.send(
-    new ExecuteCommandCommand({
-      cluster: cfg.clusterName,
-      task: taskArn,
-      container: cfg.containerName,
-      command: cfg.command,
-      interactive: true,
-    }),
-  );
-
-  const session = execResult.session;
-  if (!session?.sessionId || !session.streamUrl || !session.tokenValue) {
-    throw new Error('Failed to create ECS Exec session.');
-  }
-
-  // Build session-manager-plugin arguments
-  const sessionJson = JSON.stringify({
-    SessionId: session.sessionId,
-    TokenValue: session.tokenValue,
-    StreamUrl: session.streamUrl,
-  });
-  const paramsJson = JSON.stringify({
-    Target: `ecs:${cfg.clusterName}_${taskId}_${runtimeId}`,
-  });
-  const ssmEndpoint = `https://ssm.${cfg.region}.amazonaws.com`;
-
-  // Cleanup helper
-  const cleanup = async () => {
+  // セッション終了後のクリーンアップ
+  const onClose = async () => {
+    console.log('Stopping ECS task...');
     try {
       await ecs.send(new StopTaskCommand({ cluster: cfg.clusterName, task: taskArn, reason: 'bastionctl session ended' }));
-    } catch {
-      // Best effort
-    }
+    } catch { /* best effort */ }
+    console.log(`Task ${taskId} stopped.`);
+
     if (tempTaskDefArn) {
       try {
         await ecs.send(new DeregisterTaskDefinitionCommand({ taskDefinition: tempTaskDefArn }));
-      } catch {
-        // Best effort
-      }
+      } catch { /* best effort */ }
     }
   };
 
-  // Spawn session-manager-plugin
-  const plugin = spawn(
-    'session-manager-plugin',
-    [sessionJson, cfg.region, 'StartSession', cfg.profile, paramsJson, ssmEndpoint],
-    { stdio: 'inherit' },
-  );
-
-  await new Promise<void>((resolve, reject) => {
-    plugin.on('close', async (code) => {
-      console.log(`\nSession ended (exit code: ${code}).`);
-      console.log('Stopping ECS task...');
-      await cleanup();
-      console.log(`Task ${taskId} stopped.`);
-      if (cfg.s3Bucket) {
-        console.log(`\nSession logs: s3://${cfg.s3Bucket}/sessions/${session.sessionId}.log`);
-      }
-      resolve();
-    });
-    plugin.on('error', async (err) => {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        console.error('\nError: session-manager-plugin not found.');
-        console.error('Install it from: https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html');
-      } else {
-        console.error('\nPlugin error:', err.message);
-      }
-      await cleanup();
-      reject(err);
-    });
-
-    const onSignal = async () => {
-      plugin.kill('SIGTERM');
-    };
-    process.on('SIGINT', onSignal);
-    process.on('SIGTERM', onSignal);
+  await openExecSession(ecs, {
+    profile: cfg.profile,
+    region: cfg.region,
+    clusterName: cfg.clusterName,
+    taskArn,
+    containerName: cfg.containerName,
+    command: cfg.command,
+    s3Bucket: cfg.s3Bucket,
+    onClose,
   });
 }

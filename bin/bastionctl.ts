@@ -4,6 +4,7 @@ import { runBootstrap } from '../src/commands/bootstrap';
 import { runConnect } from '../src/commands/connect';
 import { runList } from '../src/commands/list';
 import { runCleanup } from '../src/commands/cleanup';
+import { runReconnect } from '../src/commands/reconnect';
 
 const program = new Command();
 
@@ -98,6 +99,28 @@ program
       });
     } catch (err) {
       console.error('Cleanup failed:', (err as Error).message);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('reconnect <task-id>')
+  .description('Reconnect to an existing running bastionctl ECS task')
+  .option('--profile <name>', 'AWS profile name')
+  .option('--region <region>', 'AWS region')
+  .option('--cluster <name>', 'ECS cluster name')
+  .option('--command <cmd>', 'Shell command to run in the container (default: /bin/bash)')
+  .action(async (taskId, opts) => {
+    try {
+      await runReconnect({
+        taskId,
+        profile: opts.profile,
+        region: opts.region,
+        cluster: opts.cluster,
+        command: opts.command,
+      });
+    } catch (err) {
+      console.error('Reconnect failed:', (err as Error).message);
       process.exit(1);
     }
   });
