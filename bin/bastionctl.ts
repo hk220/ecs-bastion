@@ -5,6 +5,7 @@ import { runConnect } from '../src/commands/connect';
 import { runList } from '../src/commands/list';
 import { runCleanup } from '../src/commands/cleanup';
 import { runReconnect } from '../src/commands/reconnect';
+import { runDestroy } from '../src/commands/destroy';
 
 const program = new Command();
 
@@ -121,6 +122,27 @@ program
       });
     } catch (err) {
       console.error('Reconnect failed:', (err as Error).message);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('destroy')
+  .description('Delete the bastionctl CloudFormation stack (S3 bucket is retained for audit)')
+  .option('--profile <name>', 'AWS profile name')
+  .option('--region <region>', 'AWS region')
+  .option('--stack-name <name>', 'CloudFormation stack name', 'bastionctl')
+  .option('-y, --yes', 'Skip confirmation prompt')
+  .action(async (opts) => {
+    try {
+      await runDestroy({
+        profile: opts.profile,
+        region: opts.region,
+        stackName: opts.stackName,
+        yes: opts.yes,
+      });
+    } catch (err) {
+      console.error('Destroy failed:', (err as Error).message);
       process.exit(1);
     }
   });

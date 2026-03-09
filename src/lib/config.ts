@@ -19,7 +19,11 @@ export function saveConfig(config: BastionConfig): void {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
   const existing = loadConfig();
   const merged = { ...existing, ...config };
-  fs.writeFileSync(CONFIG_FILE, yaml.dump(merged), 'utf-8');
+  // undefined のキーは YAML に書き出さない
+  const cleaned = Object.fromEntries(
+    Object.entries(merged).filter(([, v]) => v !== undefined),
+  );
+  fs.writeFileSync(CONFIG_FILE, yaml.dump(cleaned), 'utf-8');
 }
 
 export function getConfigPath(): string {

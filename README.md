@@ -130,7 +130,26 @@ bastionctl reconnect <task-id>
 
 `reconnect` はセッション終了後もタスクを停止しません。不要になったタスクは `bastionctl cleanup` で停止してください。
 
-### 5. タスクの管理
+### 5. 環境の削除
+
+bootstrap で作成したAWSリソースをまとめて削除します。
+
+```bash
+bastionctl destroy
+
+# 確認をスキップ
+bastionctl destroy --yes
+```
+
+**削除されるもの**: ECS Cluster、Task Definition、IAM Roles、CloudWatch Logs、Security Group
+**削除されないもの**: S3バケット（セッションログを証跡として保存するため残します）
+
+S3バケットを手動で削除する場合:
+```bash
+aws s3 rb s3://<bucket-name> --force
+```
+
+### 6. タスクの管理
 
 何らかの理由でタスクが残ってしまった場合に使います。
 
@@ -212,6 +231,15 @@ CLI引数はこのファイルの値より優先されます。
 | `--profile <name>` | AWSプロファイル名 | configの値 |
 | `--region <region>` | AWSリージョン | configの値 |
 | `--cluster <name>` | ECSクラスター名 | configの値 |
+| `-y, --yes` | 確認プロンプトをスキップ | false |
+
+### `bastionctl destroy`
+
+| オプション | 説明 | デフォルト |
+|---|---|---|
+| `--profile <name>` | AWSプロファイル名 | configの値 |
+| `--region <region>` | AWSリージョン | configの値 |
+| `--stack-name <name>` | CloudFormationスタック名 | `bastionctl` |
 | `-y, --yes` | 確認プロンプトをスキップ | false |
 
 ## 必要なIAM権限（実行ユーザー）

@@ -101,6 +101,15 @@ CloudFormation スタック (`bastionctl`) を作成・更新する。作成さ�
 
 `connect` との違い: タスクを新規起動しない、セッション終了後にタスクを停止しない。
 
+### `bastionctl destroy`
+
+bootstrap で作成したリソースを削除する。S3バケットは証跡保存のため **削除しない**。
+
+1. 現在のテンプレートでスタックを更新し `DeletionPolicy: Retain` を S3 に適用（旧スタックの保護）
+2. CloudFormation スタックを削除（ECS Cluster / Task Definition / IAM Roles / CloudWatch Logs / SG）
+3. S3バケットは残る
+4. `~/.bastionctl/config.yaml` からスタック関連フィールドを削除
+
 ### `bastionctl list`
 
 クラスター内の実行中タスクを `bastionctl=true` タグでフィルタリングして一覧表示する。
@@ -194,4 +203,6 @@ docker run -it --rm \
 - ECS Exec のセッションログは **クラスター側** の設定で S3 に自動転送される（クライアント側でのログ傍受は不要）
 - ECS Exec には `initProcessEnabled: true`（タスク定義）と `platformVersion: LATEST`（RunTask）が必要
 - `DescribeTasks` でタグを取得するには `include: ['TAGS']` が必須（省略するとタグが空になる）
+- S3バケットは `DeletionPolicy: Retain` のためスタック削除後も残る。destroy では削除前にスタック更新して Retain を確実に適用する
+- `saveConfig` に `undefined` を渡すとYAMLに `null` が書き出されるため、書き込み前に `undefined` キーを除去している
 - `docker buildx` は Colima 環境では使えない場合がある → `docker build` で問題なし

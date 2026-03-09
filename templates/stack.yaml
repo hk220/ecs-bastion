@@ -16,6 +16,8 @@ Resources:
   # ---------------------------------------------------------------------------
   LogsBucket:
     Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       BucketName: !Sub 'bastionctl-logs-${AWS::AccountId}-${AWS::Region}'
       VersioningConfiguration:
